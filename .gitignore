@@ -1,0 +1,18 @@
+# macOS
+.DS_Store
+
+# Xcode user state / build products
+xcuserdata/
+*.xcuserstate
+build/
+DerivedData/
+
+# --- Generated run output (contains puzzle solutions) ---
+results/
+results-*.txt
+*first 240 solutions.txt
+solution *.docx
+
+# --- Compiled binaries / build artifacts ---
+executable-*/
+CubePuzzleTest/CubePuzzle-test/CubePuzzle-test/backups/24-01-01 7am operational with valid resultss-blockLocations working-but far too many results/CubePuzzle-test
