@@ -1213,6 +1213,20 @@ writeLog(text: allPlacesString)
 
 runRecursivePlay(gameState: gameState )
 
+// Print (and log) a clear final tally so the total does not get lost above the
+// recursion-progress output.
+let totalSolutions = gameState.countOfSolutions()
+let finalSummary = """
+
+================================================================
+  DONE.  Total distinct solutions found: \(totalSolutions)
+  (\(collapseReflections ? "rotations and reflections collapsed; the standard Soma count is 240"
+                          : "rotations collapsed only; expect 480"))
+================================================================
+"""
+print(finalSummary)
+writeLog(text: finalSummary + "\n")
+
 print("The End")
 
 
