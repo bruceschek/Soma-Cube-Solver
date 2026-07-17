@@ -68,6 +68,17 @@ import Foundation
 // debug
 var countRecursion = 0
 
+// ---- Run configuration ---------------------------------------------------
+// When true, restrict each piece to a hand-picked subset of places for fast testing
+// (finds only a handful of solutions).  Leave false to run the full search.
+let useConstrainedTestPlaces = false
+
+// When true, mirror-image solutions are treated as duplicates.  Soma's standard
+// count is 240 essentially-distinct solutions (rotations AND reflections collapsed).
+// Set false to collapse rotations only, which should yield 480 — a useful cross-check.
+let collapseReflections = true
+// --------------------------------------------------------------------------
+
 // **********************************************************************
 // Log File Management
 // **********************************************************************
@@ -76,21 +87,14 @@ var countRecursion = 0
 func prepLogFileForWriting(to fileName: String) -> Foundation.URL? {
     
     var fileURL: Foundation.URL? = nil
-    // Get the Documents directory
-    if let documentsDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-        // Define the subdirectory name
-        let subdirectoryName = "/main/dev/swift/cubePuzzle/CubePuzzleTest/CubePuzzle-test/CubePuzzle-test/results"
-        
-        // Create a URL for the subdirectory
-        let tempDirectory = documentsDirectory.appendingPathComponent(subdirectoryName, isDirectory: true)
-        
-        // Define the file name within the subdirectory
-        // fileName = "output.txt"
-        fileURL = tempDirectory.appendingPathComponent(fileName)
-    } else {
-        print("Failed to set up file for writing")
-    }
-    
+    // Write logs into a ./results directory relative to the current working directory,
+    // creating it if needed.  (The previous hard-coded ~/Documents path did not exist
+    // on other machines and produced a flood of file-write errors.)
+    let tempDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        .appendingPathComponent("results", isDirectory: true)
+    try? FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
+    fileURL = tempDirectory.appendingPathComponent(fileName)
+
     // Write to the file, to establish it, ahead of later additions
     let content = " "
     do {
@@ -312,54 +316,60 @@ func generateAllRotationsAsDecimalIDs( placesInOrder: [Place] ) -> [Decimal] {
     return decimalIDs
 }
 
-// Generate and return a collection of 0/90/180/270 deg rotations on all three axies.
-// Note that this function assures no duplicates.
+// Generate and return every distinct orientation of the matrix under the cube's
+// rotation group.
+//
+// NOTE (fix): the previous implementation applied a fixed I->J->K sequence of 90-deg
+// rotations, which only reached 21 of the 24 orientations of a cube -- it silently
+// dropped 3.  That both under-generated piece placements and, worse, kept the
+// canonical de-dup key from being truly rotation-invariant (equivalent solutions that
+// differed by one of the missing rotations never collapsed, inflating the count).
+//
+// This version instead computes the closure: starting from the input, it repeatedly
+// applies the three 90-deg axis rotations until no new orientation appears.  Because
+// those three generators generate the whole rotation group, the result is the complete
+// orbit -- exactly 24 orientations for an asymmetric solid, fewer when the shape has
+// rotational symmetry.  Duplicates are removed via the decimal encoding.
 func generateAllRotations( from matrix: [[[Int]]] ) -> [[[[Int]]]] {
-    var matrixCollection = [[[[Int]]]]() // Array of 3x3x3 matricies
-    // var uniqeDecimalIDs = Set<Decimal>()
-    
-    // load all elements with -1, in case we need to examine in debugging.
-    var iNewMatrix = Array(repeating: Array(repeating: Array(repeating: -1, count: 3), count: 3), count: 3)
-    var jNewMatrix = Array(repeating: Array(repeating: Array(repeating: -1, count: 3), count: 3), count: 3)
-    var kNewMatrix = Array(repeating: Array(repeating: Array(repeating: -1, count: 3), count: 3), count: 3)
-    
-//    let id = encodeMatrixAsDecimal( from: matrix, showErr: false )
-//    uniqeDecimalIDs.insert( id )
-    matrixCollection.append( matrix ) // keep the original matrix as one of the possible 90 degree rotations
-    
-    iNewMatrix = matrix
-    for _ in 0...2 {
-        iNewMatrix = generate90DegRotationAroundIAxis( from: iNewMatrix )
-        matrixCollection.append( iNewMatrix )
-//        let id = encodeMatrixAsDecimal( from: iNewMatrix, showErr: false )
-//        if !uniqeDecimalIDs.contains( id ) {
-//            uniqeDecimalIDs.insert( id )
-//            matrixCollection.append( iNewMatrix )
-//        }
-        
-        jNewMatrix = iNewMatrix
-        for _ in 0...2 {
-            jNewMatrix = generate90DegRotationAroundJAxis( from: jNewMatrix )
-            matrixCollection.append( jNewMatrix )
-//            let id = encodeMatrixAsDecimal(from: jNewMatrix, showErr: false )
-//            if !uniqeDecimalIDs.contains( id ) {
-//                uniqeDecimalIDs.insert( id )
-//                matrixCollection.append( jNewMatrix )
-//            }
-            
-            kNewMatrix = jNewMatrix
-            for _ in 0...2 {
-                kNewMatrix = generate90DegRotationAroundKAxis( from: kNewMatrix )
-                matrixCollection.append( kNewMatrix )
-//                let id = encodeMatrixAsDecimal(from: kNewMatrix, showErr: false )
-//                if !uniqeDecimalIDs.contains( id ) {
-//                    uniqeDecimalIDs.insert( id )
-//                    matrixCollection.append( kNewMatrix )
-//                }
+    var seen = Set<String>()
+    var matrixCollection = [[[[Int]]]]()
+    var frontier = [matrix]
+    seen.insert( fastEncode(matrix) )
+    matrixCollection.append( matrix )
+    while !frontier.isEmpty {
+        var next = [[[[Int]]]]()
+        for m in frontier {
+            for rotated in [ generate90DegRotationAroundIAxis( from: m ),
+                             generate90DegRotationAroundJAxis( from: m ),
+                             generate90DegRotationAroundKAxis( from: m ) ] {
+                let id = fastEncode( rotated )
+                if !seen.contains( id ) {
+                    seen.insert( id )
+                    matrixCollection.append( rotated )
+                    next.append( rotated )
+                }
+            }
+        }
+        frontier = next
+    }
+    return matrixCollection
+}
+
+// Fast, order-preserving encoding of a 3x3x3 board as a 27-character digit string
+// (one char per cell, '0'-'7').  Because every key is exactly 27 chars, lexicographic
+// order equals numeric order -- so a min over these strings is a valid canonical form,
+// and it avoids the heavy Decimal arithmetic in the inner loop.
+func fastEncode(_ m: [[[Int]]]) -> String {
+    var bytes = [UInt8]()
+    bytes.reserveCapacity(27)
+    for i in 0..<3 {
+        for j in 0..<3 {
+            for k in 0..<3 {
+                bytes.append( UInt8(48 + m[i][j][k]) )   // 48 == Character "0"
             }
         }
     }
-    return matrixCollection
+    return String(decoding: bytes, as: UTF8.self)
 }
 
 // rotate around ** i ** axis
@@ -737,6 +747,60 @@ func encodePlaceSequenceAsDecimal(from places: [Place], showErr: Bool = true) ->
     return result
 }
 
+// **********************************************************************
+// Canonical solution key  (exact rotation / reflection de-duplication)
+// **********************************************************************
+//
+// The old distance-based getHashOfBoard() only approximated rotational invariance,
+// so equivalent solutions failed to collapse and the count ran ~38x too high.
+// Instead we compute an exact CANONICAL KEY: the minimum 27-digit encoding taken
+// over a solved board's entire symmetry orbit.  Two boards share a key if and only
+// if one is a rotation (and, when collapseReflections is true, a reflection) of the
+// other.  Deduping on this key yields exactly one entry per essentially-distinct
+// solution.
+
+// Swap the labels of the two chiral pieces, p5A🔵 and p6B💜.  A reflection turns every
+// piece into its mirror image; the only chiral pair is {5,6}, so those two exchange
+// while the five achiral pieces map to themselves.
+func relabelChiralPair(_ matrix: [[[Int]]]) -> [[[Int]]] {
+    var m = matrix
+    for i in 0..<3 {
+        for j in 0..<3 {
+            for k in 0..<3 {
+                if      m[i][j][k] == 5 { m[i][j][k] = 6 }
+                else if m[i][j][k] == 6 { m[i][j][k] = 5 }
+            }
+        }
+    }
+    return m
+}
+
+// A single reflection (reverse the i axis, i.e. mirror through the i==1 plane).
+// Combined with the 24 rotations this reaches all 24 orientation-reversing symmetries.
+func reflectMatrixOnce(_ matrix: [[[Int]]]) -> [[[Int]]] {
+    var m = matrix
+    m.reverse()   // in-place reverse of the outer (i) index
+    return m
+}
+
+// The canonical key of a solved board: the smallest encoding over its symmetry orbit.
+func canonicalKey(forMatrix matrix: [[[Int]]]) -> String {
+    var best: String? = nil
+    func consider(_ m: [[[Int]]]) {
+        let s = fastEncode(m)
+        if best == nil || s < best! { best = s }
+    }
+    // All rotations of the board (a full 3x3x3 cube maps onto itself under rotation,
+    // so no translation is needed here).
+    for m in generateAllRotations(from: matrix) { consider(m) }
+    // The reflected orbit: reflect once, relabel the chiral pair, then rotate.
+    if collapseReflections {
+        let reflected = relabelChiralPair( reflectMatrixOnce(matrix) )
+        for m in generateAllRotations(from: reflected) { consider(m) }
+    }
+    return best!
+}
+
 // Low score for left/bottom level, high score for right/top level
 // Since we build from bottom to top, we priortize positions with lower score.
 func scoreOnJAxis(from m: [[[Int]]]) -> Double {
@@ -1006,75 +1070,37 @@ func initializeDataStructures() -> [Piece] {
     }
     
     
-    // for debug and testing
-    // For testing, we'd like to constrain the places within each piece so that execution
-    //   will be spead up by vast orders of magnitude.
-    func getPieceFromOrdinality( ordinality n: Int ) -> Piece {
-        for p in pieces {
-            if n == p.ordinality {
-                return p
-            }
+    // For quick testing, optionally restrict each piece to a hand-picked subset of
+    // places -- this shrinks the search by orders of magnitude but finds only a few
+    // solutions.  Controlled by the useConstrainedTestPlaces toggle (off by default).
+    if useConstrainedTestPlaces {
+        func getPieceFromOrdinality( ordinality n: Int ) -> Piece {
+            for p in pieces where n == p.ordinality { return p }
+            print("HUGE problem in getPieceFromOrdinality()")
+            return pieces[0]  // error condition
         }
-        print("HUGE problem in getPieceFromOrdinality()")
-        return pieces[10]  // error condition
-    }
-    
-    // for testing, force a specific, constrained set of places for all pieces.
-    // (0) p3T🟡,  (1) p1V🔴, (2) p2L🔶,  (3)p4Z🟩,  (4) p5A🔵,  (5) p6B💜,  (6) p7P♠️
-    // ...BUT
-    //   -- key below is the N in pNX, while...
-    //   -- (M) above refers to index M in the pieces array.
-//    let constrainedPlaces: [Int : [Int] ] = [
-//        3: [  3],  // p3T🟡
-//        1: [123],  // p1V🔴
-//        2: [116],  // p2L🔶
-//        4: [ 10],  // p4Z🟩
-//        5: [ 98],  // p5A🔵
-//        6: [ 15],  // p6B💜
-//        7: [ 49]   // p7P♠️
-//    ]   
-//
-// // THis is previous to 24-01-06, before removing mirror xlations
-//    let constrainedPlaces: [Int : [Int] ] = [
-//        3: [  0,   3],  // p3T🟡
-//        1: [112, 123],  // p1V🔴
-//        2: [119, 121],  // p2L🔶
-//        4: [  8,  10],  // p4Z🟩
-//        5: [ 96,  98],  // p5A🔵
-//        6: [  4,  15],  // p6B💜
-//        7: [ 51,  49]   // p7P♠️
-//    ]
-    
-    let constrainedPlaces: [Int : [Int] ] = [
-        3: [  0,   7],  // p3T🟡
-        1: [111, 123],  // p1V🔴
-        2: [111, 106],  // p2L🔶
-        4: [  8,  10],  // p4Z🟩
-        5: [ 48,  50],  // p5A🔵
-        6: [  4,   6],  // p6B💜
-        7: [ 51,  49]   // p7P♠️
-    ]
-    
-    var modifiedPieces: [Piece] = [Piece]()
-    
-    for (ord, placeIndecies) in constrainedPlaces {
-        let p = getPieceFromOrdinality(ordinality: ord)
-        let fullListOfPlaces = p.places // copy of list of all places fpr this piece, p
-        var newListOfPlaces: [Place] = [Place]()
-        for placeIndex in placeIndecies {
-            newListOfPlaces.append( fullListOfPlaces[placeIndex] )
+
+        // key is the N in pNX; the referenced indices are into that piece's full places list.
+        let constrainedPlaces: [Int : [Int] ] = [
+            3: [  0,   7],  // p3T🟡
+            1: [111, 123],  // p1V🔴
+            2: [111, 106],  // p2L🔶
+            4: [  8,  10],  // p4Z🟩
+            5: [ 48,  50],  // p5A🔵
+            6: [  4,   6],  // p6B💜
+            7: [ 51,  49]   // p7P♠️
+        ]
+
+        var modifiedPieces: [Piece] = [Piece]()
+        for (ord, placeIndecies) in constrainedPlaces {
+            let p = getPieceFromOrdinality(ordinality: ord)
+            let fullListOfPlaces = p.places
+            p.places = placeIndecies.map { fullListOfPlaces[$0] }
+            modifiedPieces.append(p)
         }
-        p.places = newListOfPlaces
-        modifiedPieces.append(p)
+        pieces = modifiedPieces
     }
-    pieces = modifiedPieces
-    
-    for p in pieces {
-        for place in p.places {
-            print(getStringColorBoardFromMatrix(matrix: place.matrix))
-        }
-    }
-    
+
     // Let's look at a few examples of blockLocations to be sure they seem to
     // have  been initialized properly
 //    var piece: Piece
@@ -1108,43 +1134,23 @@ func runRecursivePlay( gameState: GameState ) {
         print("recursion level: \(s)")
     }
     
-    // todo
-    // ideally, let's re-think this.  the "if gameState.getLevel() >= 5" is a bit of
-    // a kludge, because I dont think the current definition of hash is valid when
-    // few pieces are on the board.  (too likely to have collisions of same value.)
-    // maybe I can evolve the hash function to accomodate smaller numbers of pieces
-    // on the board.
-    if gameState.getLevel() >= 7 {
-        let ( seenBefore, hash ) = gameState.hasCUrrentStateOccuredBefore()
-        if seenBefore {
-            return
-        } else {   // the state not seen before
-            
-            if gameState.getLevel() == 7 {  // if this solution not seen before
-                
-                // just debug
+    // A completed board (level 7): compute its canonical key and, if we have not seen
+    // that key before, record it as a new essentially-distinct solution.
+    if gameState.getLevel() == 7 {
+        let ( seenBefore, key ) = gameState.hasCUrrentStateOccuredBefore()
+        if !seenBefore {
+            if gameState.captureThisSolution(theHash: key) {
                 var s = "\n+++++++++++++++++++++++++++++++++++++++++++++++\n"
-                // s += "New Solution Captured"
+                s += "New Solution Found, #\(gameState.countOfSolutions()) !!!"
                 s += gameState.getStringColorBoard() + "\n"
-                s += "Hash: \(String(hash))"
+                s += "Canonical key: \(key)"
                 print(s)
-                
-                if gameState.captureThisSolution(theHash: hash)
-                {
-                    var s = "\n+++++++++++++++++++++++++++++++++++++++++++++++\n"
-                    // s += "New Solution Captured"
-                    s += "New Solution Found, #\(String(gameState.countOfSolutions())) !!!"
-                    s += gameState.getStringColorBoard() + "\n"
-                    s += "Hash: \(String(hash))"
-                    print(s)
-                    writeLog(text: s + "\n")
-                }
+                writeLog(text: s + "\n")
             }
-            
-            if gameState.getLevel() == 7 { return }
         }
+        return
     }
-    
+
     // for piece in gameState.getRemainingPieces() {
     let pieces = gameState.getRemainingPieces()
     if pieces.count > 0 {

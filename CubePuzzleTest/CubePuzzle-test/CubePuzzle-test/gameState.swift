@@ -96,7 +96,7 @@ struct GameState {
     
     // return true if this is first time we've found the solution,
     //   and false, if it's already captured in the solutions collection.
-    func captureThisSolution( theHash hash: UInt ) -> Bool {
+    func captureThisSolution( theHash hash: String ) -> Bool {
         // return GameState.solutions.addSolution(placesInOrder: placesInOrder)
         // let hash = getHashOfBoard()
         return GameState.solutions.addState(placesInOrder: placesInOrder, hash: hash)
@@ -109,81 +109,24 @@ struct GameState {
     
     // Return true is the current state (GameState) has occured before
     // Return the hash of the current state
-    func hasCUrrentStateOccuredBefore() -> (Bool, UInt) {
+    func hasCUrrentStateOccuredBefore() -> (Bool, String) {
         let hash = getHashOfBoard()
         let seenBefore = GameState.solutions.isHashInTheCache(theHash: hash)
         return ( seenBefore, hash )
     }
     
-    // Generate a (hopefully) unique hash of the current board state, but specifically
-    //   one that is invarient to rotation.  Thus, all boards that are rotations of one particular
-    //   board will generate a unique hash.  I am confident that rotations will generate the same
-    //   hash, but not certain that two different boards cannot generate the same hash.
-    func getHashOfBoard() -> UInt {
-        // get distance between two blocks, across a given axis (i,j,k).  ranges beteen 0-2.
-        @inline(__always) func getDistanceBetweenBlocks(firstPlace p0: Place, secondPlace p1: Place,
-                                             blockInbdex bIndex: Int, axisIndex ai: Int) -> Int {
-            let distance = p0.blockLocations[bIndex][ai] > p1.blockLocations[bIndex][ai]  ?
-                p0.blockLocations[bIndex][ai] - p1.blockLocations[bIndex][ai] :
-                p1.blockLocations[bIndex][ai] - p0.blockLocations[bIndex][ai]
-            return distance
-        }
-        
-        let places = self.placesInOrder.sorted { $0.piece.ordinality < $1.piece.ordinality }
-        let count = places.count
-        
+    // Produce a key that is identical for a board and all of its rotations (and, when
+    // collapseReflections is true, its reflections), and distinct for genuinely different
+    // solutions.  This replaces the earlier distance-based hash, which was only an
+    // approximation and let equivalent solutions slip through as distinct.
+    // See canonicalKey(forMatrix:) in main for the exact orbit-minimum construction.
+    func getHashOfBoard() -> String {
         // special case of start of game, when board is clear
-        if count <= 0 {
-            return 0
+        if placesInOrder.isEmpty {
+            return ""
         }
-        
-        // debug
-        var s = "==================================================================\n"
-        print(s)
-        writeLog(text: s)
-        
-        var hash: UInt = 0
-        for placeIndex in 0...count-1 {
-            let p0 = places[placeIndex]
-            let p1 = ( placeIndex+1 == count ) ? places[0] : places[placeIndex+1]
-            for blockIndex in [0, 2] {  // we'll compare poisitions of block 0 & 2 between places p) & p1.
-                
-                // debug
-                let coordinates0 = p0.blockLocations[blockIndex]
-                let coordinates1 = p1.blockLocations[blockIndex]
-                s = "\(p0.piece.name)\(p0.piece.emoji), blockLocation: \(coordinates0.description),  "
-                s += "\(p1.piece.name)\(p1.piece.emoji), blockLocation: \(coordinates1.description)\n"
-                print(s)
-                writeLog(text: s)
-                
-                for axisIndex in 0...2 {   // i, j & k coordinates
-                    let distance = getDistanceBetweenBlocks(firstPlace: p0, secondPlace: p1,
-                                             blockInbdex: blockIndex, axisIndex: axisIndex)
-                    // shift left by 2 bits, then add distance (which consumes only 2 bits)
-                    hash = (hash << 2) | UInt(distance)
-                    
-                    //debug
-                    s = ""
-                    let ijk = "ijk"
-                    let index = ijk.index(ijk.startIndex, offsetBy: axisIndex)
-                    let axis = ijk[index]
-                    
-                    s += "piece0: \(p0.piece.name)\(p0.piece.emoji), " +
-                         "piece1: \(p1.piece.name)\(p1.piece.emoji), " +
-                         "piece# :\(placeIndex), blockI:\(blockIndex), " +
-                         "axis: \(axis), d: \(distance)"
-                    
-                    print(s)
-                    writeLog(text: s + "\n")
-                }
-            }
-        }
-        
-        // debug
-        print("==================================================================")
-        writeLog(text: "==================================================================")
-        
-        return hash
+        let matrix = expandPlaceSequenceToFullArray( from: placesInOrder )
+        return canonicalKey( forMatrix: matrix )
     }
     
     // ***** printing, logging, debug *************************************************
@@ -202,7 +145,7 @@ struct GameState {
 struct Solution {
     let placesInOrder:      [Place]
     // let idDecimalString:    Decimal
-    let hash:               UInt
+    let hash:               String
 }
 
 // actor Solutions {
@@ -226,13 +169,13 @@ class Solutions {
     
     // cacheOfStates captures not only intermediate states but also final solution states.
     //   In turn, the solutions are ALSO captured in "solutions" above.
-    private var cacheOfHashes: Set<UInt>
+    private var cacheOfHashes: Set<String>
 
     init() {
         solutions = [Solution]()
         // cacheOfUniqueSolutionIDs = Set<Decimal>()
         // cacheOfStates = Set<Decimal>()
-        cacheOfHashes = Set<UInt>()
+        cacheOfHashes = Set<String>()
     }
 
 //    func hasSolutionId(of id: Decimal) -> Bool {
@@ -280,7 +223,7 @@ class Solutions {
     
     // return true if this is first time we've found the solution,
     //   and false, if it's already captured in the solutions collection.
-    func addState( placesInOrder: [Place], hash: UInt ) -> Bool {
+    func addState( placesInOrder: [Place], hash: String ) -> Bool {
 
         if !cacheOfHashes.contains(hash) {
             if placesInOrder.count == 7 {
@@ -294,7 +237,7 @@ class Solutions {
         }
     }
     
-    func isHashInTheCache(theHash hash: UInt) -> Bool {
+    func isHashInTheCache(theHash hash: String) -> Bool {
         return cacheOfHashes.contains(hash)
     }
     
