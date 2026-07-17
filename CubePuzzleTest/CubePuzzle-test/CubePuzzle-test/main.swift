@@ -1,37 +1,140 @@
+// TODO, the big items!
+// - ideally, let's refine until we count the known count of solutions that is identified in wikipedia
+// - is caching of previous gamestates working?  Maybe gather some stats.
+// - I think we want to remove mirror imaging from generateAllRotationsTranslationsAndMirrorTransforms(), correct???
+// - clear out all "todo" and "debug"
+//
 //
 //  main.swift
 //  CubePuzzle-test
+//  See "Soma Cube Puzzle - solution via Swift" in Roam Research
 //
 //  Created by Bruce Schechter on 6/3/23.
+//
+// Big issues to be addressed
+// - convert the main algorithm from syncronous to async operation
+// - add back in, the Solutions actor, to collect all successful solutions
+// - remove all the "debug" and "todo"
+// - optimize until there are exactly 240 solutions. I hope!!!!
 //
 // Some terminology:
 // "piece" - An identifier of one of the seven possible pieces of the puzzle. A "piece" alone does not
 //     identify the specific placement ("place") of that piece in a specific puzzle attempt or solution.
 // "place" - A specific position in which one of the pieces is placed.  A place is specific to a piece,
-//     while a piece can exist within a large number (40-10-ish) possible places.  A place corresponds
-//     only to one and only one piece.
-// "solution" - A "solution" is simply a solution to the puzzle.  It contains (1) an array of Places,
-//     in order of placement. (In the end, order of placement
-//     need not matter.  But some orchestrations may optimmize to build from bottom to top (as humans
-//     would do with physical blocks) in which case order matters.
+//     while a piece can exist within a large number (40-100-ish?) possible places.
+//     A place corresponds to only to one and only one piece.  The location specified in two ways:
+//     (1) idBitString and (2) matrix fields.  These are repetitive of the same underlying info, but we
+//     store both here to save computation time by not having to convert back and forth over time.
+// "block"
+//      The Place.blockLocation collection provides a set of four coordinates
+//      (or in the case of piece p1V, three) specifying a sequencial defination of the shape
+//      of the piece/place.
+// "GameState" - an all-encompassing view of the current state of the game, including all the moves
+//     taken in the past that brought us to the current state.
+// "matrix" - represents the 3D view of the game board, and within each cell is either
+//     no piece (0) or a numerical representation of one element of a piece.  The number (1-7)
+//     corresponds to p1V, p2L, etc. defined below, as well as to the "basicPieces" member
+//     within GameState
+// "solution" - A "solution" is simply a solution to the puzzle.
+//     [todo - as of 24-01-06, I think the following explaination needs to be updated]
+//     It contains (1) an array of Places, in order of placement. (In the end, order of placement
+//     need not matter.  But some orchestrations may optimmize to build from
+//     bottom to top (as humans would do with physical blocks) in which case order matters.
 //     It also contains (2) an "idDecimalString", defined below
-// "idDecimalString" - A Decimal integer, 27 (=3*3*3) digits in length, as a unique identifier of each
+// "idDecimalString" - A Decimal integer, 27 (=3*3*3) digits in length,
+//     as a unique identifier of each
 //     of all possible solutions (but independent of ordering of placement of pieces).
+// "idBitString" - a bitstring representing the game board and simply specifying which of
+//     the spots are empty (0) or occupied (1).
 //
-// Interpretation (visually) of i, j, k (i.e., x, y, z axes)...
-// i - up/down vertically, j - identifies horizontal block, k - index horizontal within a block
-// I think of the left block as bottom and right block as top
-// So, when scoring an element, give 2 pts for left block (j==0) and 0 pts for right block (j==2)
-// -----------------------------
-// | 0 0 0 | | 0 0 0 | | 0 0 0 | i == 0
-// | 0 0 0 | | 0 0 0 | | 0 1 0 | i == 1
-// | 0 0 0 | | 0 0 0 | | 1 1 1 | i == 2
-// -----------------------------
-//  j == 0    j == 1    j == 2
-// k=0 1 2   k=0 1 2   k=0 1 2
+//      Interpretation (visually) of i, j, k (i.e., x, y, z axes)...
+//      j - up/down vertically, think z axis
+//      k - identifies vertical plane, think x axis
+//      i - index of horizontal plane, think y axis (but inverted, top toward bottom)
+//      I think of the left block as bottom and right block as top
+//      So, when scoring an element, give 2 pts for left block (j==0) and 0 pts for right block (j==2) -
+//      Not sure if this sentance is accurate as of 23-07-29
+//          -----------------------------
+//          | 0 0 0 | | 0 0 0 | | 0 0 0 | i == 0
+//          | 0 0 0 | | 0 0 0 | | 0 1 0 | i == 1
+//          | 0 0 0 | | 0 0 0 | | 1 1 1 | i == 2
+//          -----------------------------
+//            j == 0    j == 1    j == 2
+//            k=0 1 2   k=0 1 2   k=0 1 2
 
 
 import Foundation
+
+// debug
+var countRecursion = 0
+
+// ---- Run configuration ---------------------------------------------------
+// When true, restrict each piece to a hand-picked subset of places for fast testing
+// (finds only a handful of solutions).  Leave false to run the full search.
+let useConstrainedTestPlaces = false
+
+// When true, mirror-image solutions are treated as duplicates.  Soma's standard
+// count is 240 essentially-distinct solutions (rotations AND reflections collapsed).
+// Set false to collapse rotations only, which should yield 480 — a useful cross-check.
+let collapseReflections = true
+// --------------------------------------------------------------------------
+
+// **********************************************************************
+// Log File Management
+// **********************************************************************
+
+
+func prepLogFileForWriting(to fileName: String) -> Foundation.URL? {
+    
+    var fileURL: Foundation.URL? = nil
+    // Write logs into a ./results directory relative to the current working directory,
+    // creating it if needed.  (The previous hard-coded ~/Documents path did not exist
+    // on other machines and produced a flood of file-write errors.)
+    let tempDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        .appendingPathComponent("results", isDirectory: true)
+    try? FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
+    fileURL = tempDirectory.appendingPathComponent(fileName)
+
+    // Write to the file, to establish it, ahead of later additions
+    let content = " "
+    do {
+        try content.write(to: fileURL!, atomically: false, encoding: .utf8)
+    } catch {
+        print("Error creating file. 7502138, error: \(error)")
+    }
+    
+    return fileURL
+}
+
+func writeToLogWithFileDetail(to fileName: String, at url: Foundation.URL, text content: String) {
+    // Open the file for appending
+    do {
+        let fileHandle = try FileHandle(forWritingTo: url)
+
+        // Move the file pointer to the end of the file
+        fileHandle.seekToEndOfFile()
+
+        // Append the new content
+        fileHandle.write(content.data(using: .utf8)!)
+
+        fileHandle.closeFile()
+
+        // print("File content appended successfully.") // Uncomment if you want to print a success message
+    } catch {
+        print("Error appending to file. \(error)")
+    }
+}
+
+func writeLog(text content: String) {
+    writeToLogWithFileDetail(to: logFileName, at: url, text: content)
+}
+
+let logFileName = "results-" + getCurrentDateTime() + ".txt"
+let url = prepLogFileForWriting(to: logFileName)!
+
+// **********************************************************************
+// Set up the basic data structures for gane board, pieces, etc
+// **********************************************************************
 
 let emojiChars = Array("-🔴🔶🟡🟩🔵💜♠️")  // we need no zero'th element, so the "-" is just a placeholder
 
@@ -103,11 +206,15 @@ let p7P: [[[Int]]] = [
 
 class Piece: Equatable, Hashable {
     var name:           String
-    var ordinality:     Int
-    var emoji:          String         // a specific color emoji, correlated beteen Piece and color
-    var originalMatrix:  [[[Int]]]
-    var originalIDBitString: UInt      // Probably never used.  Could remove.
+    var ordinality:     Int            // p1V ordinality is 1, p2L ordinality is 2, etc
+    var emoji:          String         // a specific color emoji
+    var originalMatrix: [[[Int]]]
+    // var originalIDBitString: UInt      // Probably never used.  Could remove.
     var places =        [Place]()      // all possible placement orientations of this Piece
+    
+    // Inner indicies sequence through the three axies (i,j,k) as location of specific block,
+    //   while the outer dequences through the four (or three) block locations that make up a specific Place
+    var blockLocations: [[Int]]
     
     // These following two are not critical to function, but more for curiosity
     var rotCount = 0                   // count of all possible rotations of the original definition array
@@ -117,14 +224,18 @@ class Piece: Equatable, Hashable {
     init( name: String,
           ordinality: Int,
           originalArray: [[[Int]]],
-          originalUInt: UInt
+          originalUInt: UInt,
+          blockLocations: [[Int]]
         )
     {
         self.name = name
         self.ordinality = ordinality
         self.emoji = String( emojiChars[ordinality] )
         self.originalMatrix = originalArray
-        self.originalIDBitString = originalUInt
+        // Inner indicies sequence through the three axies (i,j,k) as location of specific block,
+        //   while the outer dequences through the four (or three) block locations that make up a specific Place
+        self.blockLocations = blockLocations
+        // self.originalIDBitString = originalUInt
     }
     
     static func == (lhs: Piece, rhs: Piece) -> Bool {
@@ -140,11 +251,19 @@ class Piece: Equatable, Hashable {
     }
 }
 
-class Place: Equatable, Hashable {
+// For some specific Piece, this Place describes a specific location
+// Note that the idBitString and the matrix fields are equivalent, but we store both to save
+//   (potential?) time converting back and forth in various contexts.
+class Place: CustomStringConvertible, Equatable, Hashable {
     var piece:          Piece
-    var IDBitString:    UInt
+    var idBitString:    UInt
     var matrix:         [[[Int]]]
-    var score:          Double = Double( -1 )
+
+    // Inner indicies sequence through the three axies (i,j,k) as location of specific block,
+    //   while the outer dequences through the four (or three) block locations that make up a specific Place
+    var blockLocations: [[Int]]
+    var hash:           UInt 
+    var score:          Double    // = Double( -1 )
     
     init( piece:            Piece,
           idBitString:      UInt,
@@ -152,129 +271,105 @@ class Place: Equatable, Hashable {
         )
     {
         self.piece =        piece
-        self.IDBitString =  idBitString
+        self.idBitString =  idBitString
         self.matrix =       matrix
+        self.blockLocations = [[Int]]()
+        self.hash =         0
+        self.score =        -1.00
     }
     
-    
     static func == (lhs: Place, rhs: Place) -> Bool {
-        return ( lhs.piece == rhs.piece ) && ( lhs.IDBitString == rhs.IDBitString )
+        return ( lhs.piece == rhs.piece ) && ( lhs.idBitString == rhs.idBitString )
     }
   
     func hash(into hasher: inout Hasher) { // use the synthesized implementation of hash(into:)
         hasher.combine(piece)
-        hasher.combine(IDBitString)
+        hasher.combine(idBitString)
     }
     
     var description: String {
-        return "Place: Piece(\(piece.emoji)), id:(\(IDBitString))"
+        return "Piece(\(piece.emoji)), Place ID: \(String(idBitString, radix: 2))"
     }
 }
-
-// A solution is a sequence of places (placements) that leads to a completed puzzle.
-// Each has a unique id.  Each time a new solution is found, we'll compare every possible rotation of that
-//    new solution against this one, to eliminate duplications (that are identical given rotations.)
-// Note that it may seems a bit redundant to store both the id and the place sequence, because the id could
-//   be calculated from the place seqence.  But it would be expensive to have to calculate the id every time
-//   we examine a place sequence.
-struct Solution {
-    let sequenceOfPlaces:   [Place]
-    let idDecimalString:    Decimal
-}
-
-actor Solutions {
-    private var solutions: [Solution]
-    private var idSet: Set<Decimal>
-
-    init() {
-        solutions = [Solution]()
-        idSet = Set<Decimal>()
-    }
-
-    func hasId(of id: Decimal) -> Bool {
-        return idSet.contains(id)
-    }
-
-    func add(newSolution solution: Solution) {
-        if !hasId(of: solution.idDecimalString) {
-            idSet.insert(solution.idDecimalString)
-            solutions.append(solution)
-        }
-    }
-    
-    func count() ->  Int {
-        return solutions.count
-    }
-
-    func getAllSolutions() -> [Solution] {
-        return solutions
-    }
-}
-
 
 class UniqueIDGenerator {
     private static var staticUniqueID: Int = 0
-    
     static var uniqueID: Int {
         staticUniqueID += 1
         return staticUniqueID
     }
 }
 
-
 // **********************************************************************
 // Rotation and translation funcs - Bruce's hand-made code, NOT from ChatGPT or such
 // **********************************************************************
 
+// wrapper for GenerateAllRotations, to allow input of placesAddedInOrder instead of
+//   matrix representaton.  This works for both intermediate states of game play
+//   and also for full/final solutions
+func generateAllRotationsAsDecimalIDs( placesInOrder: [Place] ) -> [Decimal] {
+    // let placesInOrder = extractPlacesFromMoves( moves: moves )
+    let matrixRepresentation = expandPlaceSequenceToFullArray( from: placesInOrder )
+    let allRotatedMatricies = generateAllRotations(from: matrixRepresentation )
+    var decimalIDs = [Decimal]()
+    for m in allRotatedMatricies { decimalIDs.append( encodeMatrixAsDecimal(from: m)) }
+    return decimalIDs
+}
 
-// Generate and return a collection of 0/90/180/270 deg rotations on all three axies.
-// Note that this function assures no duplicates.
+// Generate and return every distinct orientation of the matrix under the cube's
+// rotation group.
+//
+// NOTE (fix): the previous implementation applied a fixed I->J->K sequence of 90-deg
+// rotations, which only reached 21 of the 24 orientations of a cube -- it silently
+// dropped 3.  That both under-generated piece placements and, worse, kept the
+// canonical de-dup key from being truly rotation-invariant (equivalent solutions that
+// differed by one of the missing rotations never collapsed, inflating the count).
+//
+// This version instead computes the closure: starting from the input, it repeatedly
+// applies the three 90-deg axis rotations until no new orientation appears.  Because
+// those three generators generate the whole rotation group, the result is the complete
+// orbit -- exactly 24 orientations for an asymmetric solid, fewer when the shape has
+// rotational symmetry.  Duplicates are removed via the decimal encoding.
 func generateAllRotations( from matrix: [[[Int]]] ) -> [[[[Int]]]] {
-    var matrixCollection = [[[[Int]]]]() // Array of 3x3x3 matricies
-    // var uniqeDecimalIDs = Set<Decimal>()
-    
-    // load all elements with -1, in case we need to examine in debugging.
-    var iNewMatrix = Array(repeating: Array(repeating: Array(repeating: -1, count: 3), count: 3), count: 3)
-    var jNewMatrix = Array(repeating: Array(repeating: Array(repeating: -1, count: 3), count: 3), count: 3)
-    var kNewMatrix = Array(repeating: Array(repeating: Array(repeating: -1, count: 3), count: 3), count: 3)
-    
-//    let id = encodeMatrixAsDecimal( from: matrix, showErr: false )
-//    uniqeDecimalIDs.insert( id )
-    matrixCollection.append( matrix ) // keep the original matrix as one of the possible 90 degree rotations
-    
-    iNewMatrix = matrix
-    for _ in 0...2 {
-        iNewMatrix = generate90DegRotationAroundIAxis( from: iNewMatrix )
-        matrixCollection.append( iNewMatrix )
-//        let id = encodeMatrixAsDecimal( from: iNewMatrix, showErr: false )
-//        if !uniqeDecimalIDs.contains( id ) {
-//            uniqeDecimalIDs.insert( id )
-//            matrixCollection.append( iNewMatrix )
-//        }
-        
-        jNewMatrix = iNewMatrix
-        for _ in 0...2 {
-            jNewMatrix = generate90DegRotationAroundJAxis( from: jNewMatrix )
-            matrixCollection.append( jNewMatrix )
-//            let id = encodeMatrixAsDecimal(from: jNewMatrix, showErr: false )
-//            if !uniqeDecimalIDs.contains( id ) {
-//                uniqeDecimalIDs.insert( id )
-//                matrixCollection.append( jNewMatrix )
-//            }
-            
-            kNewMatrix = jNewMatrix
-            for _ in 0...2 {
-                kNewMatrix = generate90DegRotationAroundKAxis( from: kNewMatrix )
-                matrixCollection.append( kNewMatrix )
-//                let id = encodeMatrixAsDecimal(from: kNewMatrix, showErr: false )
-//                if !uniqeDecimalIDs.contains( id ) {
-//                    uniqeDecimalIDs.insert( id )
-//                    matrixCollection.append( kNewMatrix )
-//                }
+    var seen = Set<String>()
+    var matrixCollection = [[[[Int]]]]()
+    var frontier = [matrix]
+    seen.insert( fastEncode(matrix) )
+    matrixCollection.append( matrix )
+    while !frontier.isEmpty {
+        var next = [[[[Int]]]]()
+        for m in frontier {
+            for rotated in [ generate90DegRotationAroundIAxis( from: m ),
+                             generate90DegRotationAroundJAxis( from: m ),
+                             generate90DegRotationAroundKAxis( from: m ) ] {
+                let id = fastEncode( rotated )
+                if !seen.contains( id ) {
+                    seen.insert( id )
+                    matrixCollection.append( rotated )
+                    next.append( rotated )
+                }
+            }
+        }
+        frontier = next
+    }
+    return matrixCollection
+}
+
+// Fast, order-preserving encoding of a 3x3x3 board as a 27-character digit string
+// (one char per cell, '0'-'7').  Because every key is exactly 27 chars, lexicographic
+// order equals numeric order -- so a min over these strings is a valid canonical form,
+// and it avoids the heavy Decimal arithmetic in the inner loop.
+func fastEncode(_ m: [[[Int]]]) -> String {
+    var bytes = [UInt8]()
+    bytes.reserveCapacity(27)
+    for i in 0..<3 {
+        for j in 0..<3 {
+            for k in 0..<3 {
+                bytes.append( UInt8(48 + m[i][j][k]) )   // 48 == Character "0"
             }
         }
     }
-    return matrixCollection
+    return String(decoding: bytes, as: UTF8.self)
 }
 
 // rotate around ** i ** axis
@@ -380,7 +475,7 @@ func generateAllMirrorTransforms( from matrix: [[[Int]]] ) -> [[[[Int]]]] {
     return matrixCollection
 }
     
-    
+// 24-01-06 I'm removing the creation of mirror transforms.
 func generateAllRotationsTranslationsAndMirrorTransforms( from matrix: [[[Int]]] ) -> [[[[Int]]]] {
     let mirrorMatrices = generateAllMirrorTransforms( from: matrix )
     var matriciesFullCollection = [[[[Int]]]]()
@@ -404,12 +499,24 @@ func getTimeAsString() -> String {
     return formattedTime
 }
 
-func printColorBoardFromPlaces(places: [Place]) {
+func convertBlockLocationsToMatrix( placeInFormOfBlockLocations blockLocations: [[Int]],
+                                    ordinality ord: Int ) -> [[[Int]]] {
+    var matrix = zeroMatrix
+    for (index, coordinates) in blockLocations.enumerated() {
+        let i = coordinates[0]
+        let j = coordinates[1]
+        let k = coordinates[2]
+        matrix[i][j][k] = ord
+    }
+    return matrix
+}
+
+func getStringColorBoardFromPlaces(placesInOrder: [Place]) -> String {
     
     var m = Array(repeating: Array(repeating: Array(repeating: "⚪️", count: 3), count: 3), count: 3)
-    var s = ""
+    var s = "\n------------------------------------\n"
     
-    for place in places {
+    for place in placesInOrder {
         let placeMatrix = place.matrix
         for i in 0..<m.count {
             for j in 0..<m[i].count {
@@ -434,8 +541,84 @@ func printColorBoardFromPlaces(places: [Place]) {
         s += "\n"
     }
     s += "\n------------------------------------"
-    print(s)
+    return s
 }
+
+func getStringColorBoardFromMatrix( matrix: [[[Int]]] ) -> String {
+    var m = Array(repeating: Array(repeating: Array(repeating: "⚪️", count: 3), count: 3), count: 3)
+    var s = "\n"
+    for i in 0..<m.count {
+        for j in 0..<m[i].count {
+            for k in 0..<m[i][j].count {
+                let value = matrix[i][j][k]
+                if value > 0 {
+                    m[i][j][k] = String(emojiChars[value])
+                }
+            }
+        }
+    }
+    
+    for i in 0..<m.count {
+        for j in 0..<m[i].count {
+            s += "| "
+            for k in 0..<m[i][j].count {
+                s += m[i][j][k] + " "
+            }
+            s += "| "
+        }
+        s += "\n"
+    }
+    s += "\n------------------------------------"
+    return s
+}
+
+// blockLocations is an array of four (or in one case 3) elements, each of which
+// gives a coordinate of the related Place.
+// This func generates a string view of the board, with the each block of the Place
+// represented by its index (0-3) within the array blockLocations
+func getStringBlockLocationsBoardFromPlace( theplace place: Place ) -> String {
+    let bl = place.blockLocations
+    var s = "\n"
+    var matrix = Array(repeating: Array(repeating: Array(repeating: ".", count: 3), count: 3), count: 3)
+    for (index, blockCoordinate) in bl.enumerated() {
+        let i = blockCoordinate[0]
+        let j = blockCoordinate[1]
+        let k = blockCoordinate[2]
+        matrix[i][j][k] = String(index)
+    }
+    
+    for i in 0...2 {
+        for j in 0...2 {
+            s += "| "
+            for k in 0...2 {
+                if matrix[i][j][k] == "." {
+                    s += ". "
+                } else {
+                    s += String(matrix[i][j][k]) + " "
+                }
+            }
+            s += "| "
+        }
+        s += "\n"
+    }
+    s += "\n------------------------------------"
+    return s
+}
+
+func getStringListOfAllPossiblePlaces(_ gameState: GameState) -> String {
+    var s = ""
+    for piece in gameState.getOriginalPieces() {
+        s += "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n"
+        s += "piece: \(piece.name)\(piece.emoji)\n"
+        s += "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n"
+        for (index, place) in piece.places.enumerated() {
+            s += String(index) + "\n"
+            s += getStringColorBoardFromMatrix(matrix: place.matrix) + "\n"
+        }
+    }
+    return s
+}
+
 
 func arrayToString(from array: [[[Int]]]) -> String {
     var s = ""
@@ -459,19 +642,17 @@ func arrayToString(from array: [[[Int]]]) -> String {
 }
 
 // **********************************************************************
-// logging to files
-// **********************************************************************
-
-//var fileNames = [String]()
-//var files = [String : File]()  //
-//
-//func setUpLogging( byNames names: [String] ) {
-//
-//}
-
-// **********************************************************************
 // Oencoding, decoding, and scoring functions
 // **********************************************************************
+
+func extractPlacesFromMoves( moves: [(Piece,Int,UInt)] ) -> [Place] {
+    var places = [Place]()
+    for move in moves {
+        let ( piece, placeIndex, _ ) = move
+        places.append( piece.places[placeIndex] )
+    }
+    return places
+}
 
 func compressToIDBitString(from array: [[[Int]]]) -> UInt {
     var result: UInt = 0
@@ -490,8 +671,9 @@ func compressToIDBitString(from array: [[[Int]]]) -> UInt {
     return result
 }
 
-// Take a sequences of places (presumably leading to a successful solution to the game), and use
-// that info to populate an array (made up of Ints 1-7) representing that full solution
+// Take a sequences of places (presumably leading to a successful solution to the game)
+// and use that info to populate an array (made up of Ints 1-7) representing
+// that full solution
 func expandPlaceSequenceToFullArray(from places: [Place]) -> [[[Int]]] {
     var m = Array(repeating: Array(repeating: Array(repeating: 0, count: 3), count: 3), count: 3)
     for place in places {
@@ -511,8 +693,13 @@ func expandPlaceSequenceToFullArray(from places: [Place]) -> [[[Int]]] {
 }
 
 // This helper function gives us a means of creating a single, unique identifier (type Decimal),
-//   given a matrix fully populated with places (i.e., a winning solution)
+//   given a matrix fully populated with places
+//   (and typically this end result will represent a winning solution)
 func encodeMatrixAsDecimal(from solutionMatrix: [[[Int]]], showErr: Bool = true) -> Decimal {
+    
+    // debug
+    // printColorBoardFromMatrix( matrix: solutionMatrix )
+    
     var result: Decimal = 0
     var powerOfTen = Decimal(string: "100000000000000000000000000")! // result is powerOfTen == 10^26 (NOT 27!)
     for i in 0..<solutionMatrix.count {
@@ -521,7 +708,7 @@ func encodeMatrixAsDecimal(from solutionMatrix: [[[Int]]], showErr: Bool = true)
                 let value = solutionMatrix[i][j][k]
                 // debug
                 if showErr {
-                    if ( value == 0 ) || ( value > 7 ) {
+                    if ( value < 0 ) || ( value > 7 ) {  // zero is okay, as it may be a partial solution with empty spots
                         print("Houston Problem!!! in encodePlaceSequenceAsDecimal() !!!  #49268")
                     }
                 }
@@ -552,11 +739,66 @@ func encodeMatrixAsDecimal(from solutionMatrix: [[[Int]]], showErr: Bool = true)
 // | ⚪️ ⚪️ ⚪️ | | ⚪️ ⚪️ ♠️ | | ⚪️ ♠️ ♠️ |
 // | ⚪️ ⚪️ ⚪️ | | ⚪️ ⚪️ ⚪️ | | ⚪️ ⚪️ ♠️ |
 // | ⚪️ ⚪️ ⚪️ | | ⚪️ ⚪️ ⚪️ | | ⚪️ ⚪️ ⚪️ |
+   
 
 func encodePlaceSequenceAsDecimal(from places: [Place], showErr: Bool = true) -> Decimal {
     let solutionMatrix = expandPlaceSequenceToFullArray( from: places )
     let result = encodeMatrixAsDecimal( from: solutionMatrix, showErr: showErr )
     return result
+}
+
+// **********************************************************************
+// Canonical solution key  (exact rotation / reflection de-duplication)
+// **********************************************************************
+//
+// The old distance-based getHashOfBoard() only approximated rotational invariance,
+// so equivalent solutions failed to collapse and the count ran ~38x too high.
+// Instead we compute an exact CANONICAL KEY: the minimum 27-digit encoding taken
+// over a solved board's entire symmetry orbit.  Two boards share a key if and only
+// if one is a rotation (and, when collapseReflections is true, a reflection) of the
+// other.  Deduping on this key yields exactly one entry per essentially-distinct
+// solution.
+
+// Swap the labels of the two chiral pieces, p5A🔵 and p6B💜.  A reflection turns every
+// piece into its mirror image; the only chiral pair is {5,6}, so those two exchange
+// while the five achiral pieces map to themselves.
+func relabelChiralPair(_ matrix: [[[Int]]]) -> [[[Int]]] {
+    var m = matrix
+    for i in 0..<3 {
+        for j in 0..<3 {
+            for k in 0..<3 {
+                if      m[i][j][k] == 5 { m[i][j][k] = 6 }
+                else if m[i][j][k] == 6 { m[i][j][k] = 5 }
+            }
+        }
+    }
+    return m
+}
+
+// A single reflection (reverse the i axis, i.e. mirror through the i==1 plane).
+// Combined with the 24 rotations this reaches all 24 orientation-reversing symmetries.
+func reflectMatrixOnce(_ matrix: [[[Int]]]) -> [[[Int]]] {
+    var m = matrix
+    m.reverse()   // in-place reverse of the outer (i) index
+    return m
+}
+
+// The canonical key of a solved board: the smallest encoding over its symmetry orbit.
+func canonicalKey(forMatrix matrix: [[[Int]]]) -> String {
+    var best: String? = nil
+    func consider(_ m: [[[Int]]]) {
+        let s = fastEncode(m)
+        if best == nil || s < best! { best = s }
+    }
+    // All rotations of the board (a full 3x3x3 cube maps onto itself under rotation,
+    // so no translation is needed here).
+    for m in generateAllRotations(from: matrix) { consider(m) }
+    // The reflected orbit: reflect once, relabel the chiral pair, then rotate.
+    if collapseReflections {
+        let reflected = relabelChiralPair( reflectMatrixOnce(matrix) )
+        for m in generateAllRotations(from: reflected) { consider(m) }
+    }
+    return best!
 }
 
 // Low score for left/bottom level, high score for right/top level
@@ -582,7 +824,7 @@ func scoreOnJAxis(from m: [[[Int]]]) -> Double {
     //   ordering of places upon sorting.
     var temp = Double( UniqueIDGenerator.uniqueID )
     temp = temp / 1_000_000.0
-    score += temp + 1.0   // debug toto - remove that +1.0
+    score += temp + 1.0   // debug todo - remove that +1.0
     return score
 }
 
@@ -615,112 +857,129 @@ func expandToArray(from uint: UInt) -> [[[Int]]] {
 // Other utility functions
 // **********************************************************************
 
+//func getCurrentDateTime() -> String {
+//    let dateFormatter = DateFormatter()
+//    dateFormatter.dateFormat = "yy-MM-dd hh:mm:ss a"
+//
+//    // Set the locale to ensure a consistent time separator
+//    dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+//
+//    let currentDateTime = Date()
+//    let formattedDateTime = dateFormatter.string(from: currentDateTime)
+//
+//    return formattedDateTime
+//}
 
+func getCurrentDateTime() -> String {
+    let dateFormatter = DateFormatter()
+    dateFormatter.dateFormat = "yy-MM-dd hh-mm-ss a" // ":" not allowed in file names.
 
+    let currentDateTime = Date()
+    let formattedDateTime = dateFormatter.string(from: currentDateTime)
 
+    return formattedDateTime
+}
 
-func getPieces() -> [Piece] {    // ( [Piece], [[[[Int]]]], [UInt] ) {
+func getTheBasicPieces() -> [Piece] {    // ( [Piece], [[[[Int]]]], [UInt] ) {
     var pieces = [Piece]()
-    pieces.append(Piece(name: "p1V", ordinality: 1, originalArray: p1V, originalUInt: compressToIDBitString(from: p1V)))
-    pieces.append(Piece(name: "p2L", ordinality: 2, originalArray: p2L, originalUInt: compressToIDBitString(from: p2L)))
-    pieces.append(Piece(name: "p3T", ordinality: 3, originalArray: p3T, originalUInt: compressToIDBitString(from: p3T)))
-    pieces.append(Piece(name: "p4Z", ordinality: 4, originalArray: p4Z, originalUInt: compressToIDBitString(from: p4Z)))
-    pieces.append(Piece(name: "p5A", ordinality: 5, originalArray: p5A, originalUInt: compressToIDBitString(from: p5A)))
-    pieces.append(Piece(name: "p6B", ordinality: 6, originalArray: p6B, originalUInt: compressToIDBitString(from: p6B)))
-    pieces.append(Piece(name: "p7P", ordinality: 7, originalArray: p7P, originalUInt: compressToIDBitString(from: p7P)))
+    // I believe this is good starting point, as all solutions require p#t to lay flush with an outer surface
+    // with its 3-in-a-row nodes along an edge of the cube
+    // (1) p3T🟡,  (2) p1V🔴, (3) p2L🔶,  (4)p4Z🟩,  (5) p5A🔵,  (6) p6B💜,  (7) p7P♠️
+    
+    pieces.append(Piece(name: "p3T",
+                        ordinality: 3,
+                        originalArray: p3T,
+                        originalUInt: compressToIDBitString(from: p3T),
+                        blockLocations: [ [0,0,0], [0,0,1], [0,0,2], [1,0,1] ]
+                       ))
+    pieces.append(Piece(name: "p1V", 
+                        ordinality: 1,
+                        originalArray: p1V,
+                        originalUInt: compressToIDBitString(from: p1V),
+                        blockLocations: [ [0,0,0], [0,0,1], [1,0,0] ]
+                       ))
+    pieces.append(Piece(name: "p2L", 
+                        ordinality: 2,
+                        originalArray: p2L,
+                        originalUInt: compressToIDBitString(from: p2L),
+                        blockLocations: [ [0,0,0], [0,0,1], [0,0,2], [1,0,0] ]
+                       ))
+    pieces.append(Piece(name: "p4Z", 
+                        ordinality: 4,
+                        originalArray: p4Z,
+                        originalUInt: compressToIDBitString(from: p4Z),
+                        blockLocations: [ [0,0,0], [0,0,1], [1,0,1], [1,0,2] ]
+                       ))
+    pieces.append(Piece(name: "p5A", 
+                        ordinality: 5,
+                        originalArray: p5A,
+                        originalUInt: compressToIDBitString(from: p5A),
+                        blockLocations: [ [0,0,0], [0,0,1], [1,0,1], [1,1,1] ]
+                       ))
+    pieces.append(Piece(name: "p6B", 
+                        ordinality: 6,
+                        originalArray: p6B,
+                        originalUInt: compressToIDBitString(from: p6B),
+                        blockLocations: [ [0,0,0], [0,0,1], [1,0,1], [0,1,0] ]
+                       ))
+    pieces.append(Piece(name: "p7P", 
+                        ordinality: 7,
+                        originalArray: p7P,
+                        originalUInt: compressToIDBitString(from: p7P),
+                        blockLocations: [ [0,0,0], [0,0,1], [1,0,0], [0,1,0] ]
+                       ))
     return pieces
 }
 
-
-func recursePlaySequential( bitStringAccumulation: UInt,
-                            remainingPieces: [Piece],
-                            placesAddedInOrder: [Place],
-                            solutions: inout Solutions ) async {
-    // debug
-    var messageNew: String = ""
-    var messagePrev: String = ""
-//    let depthOfRecursion = placesAddedInOrder.count
-//    if depthOfRecursion == 4 {
-//        print("depth of recursion: \(depthOfRecursion), at time: \(getTimeAsString())")
+func initializeDataStructures() -> [Piece] {
+    var pieces = getTheBasicPieces()
+    
+//    // debug and testing
+//    // verify that the values of blockLocations are correct for each piece
+//    for p in pieces {
+//        var mm = zeroMatrix
+//        // let p = pieces[0]
+//        for coordinates in p.blockLocations {
+//            let i = coordinates[0]
+//            let j = coordinates[1]
+//            let k = coordinates[2]
+//            mm[i][j][k] = p.ordinality
+//        }
+//        
+//        let s = getStringColorBoardFromMatrix(matrix: mm)
+//        print(p.name + p.emoji)
+//        print(s)
+//        print()
 //    }
-//    if depthOfRecursion == 1 {
-//        print("depth of recursion: \(depthOfRecursion), at time: \(getTimeAsString()) ***************************************************")
-//    }
-//    if depthOfRecursion == 3 {
-//        print("depth of recursion: \(depthOfRecursion), at time: \(getTimeAsString()) *******")
-//    }
-        
-    // chose one of the remaining pieces, and explore all possible positions where it can be placed
-    let upperBoundOfPieces = remainingPieces.count - 1
-    for indexIntoPieces in 0...upperBoundOfPieces {
-        var remainingPiecesNew = remainingPieces // keep a local copy on local stack, in prep for next call
-        let piece: Piece = remainingPiecesNew.remove(at: indexIntoPieces)  // remove and return the target piece
-        let places = piece.places
-        let upperBoundOfPlaces = places.count - 1
-        for indexIntoPlaces in 0...upperBoundOfPlaces {
-            let place = places[indexIntoPlaces]
-            let placeBitString = place.IDBitString
-            if placeBitString & bitStringAccumulation == 0 {
-
-                let bitStringNew = placeBitString | bitStringAccumulation  // local copy on the stack
-                var placesAddedInOrderNew = placesAddedInOrder
-                placesAddedInOrderNew.append( place )
-                
-                // debug - check for duplicates, which should NEVER happen
-                if (Set(placesAddedInOrderNew)).count != placesAddedInOrderNew.count {
-                    print("Houston Problem!!  DUPLICATES!!  9348")
-                }
-                
-                // debug
-                if placesAddedInOrderNew.count <= 1 {
-                    let s = placesAddedInOrderNew.map { String($0.piece.name) + " " }.joined()
-                    async let n = tryrtysolutions.count()
-                    messageNew = "Status: \(s), count of solutions: \(String(describing: n ))"
-                    if messageNew != messagePrev { print( messageNew ) }
-                    messagePrev = messageNew
-                }
-                
-                if placesAddedInOrderNew.count == 7 {  // success!  We found a winning solution
-                    let decimalId = encodePlaceSequenceAsDecimal( from: placesAddedInOrderNew )
-                    if await solutions.hasId( of: decimalId ) { // solutions[decimalId] != nil {
-                        return  // We've already found this soluion (without rotation, etc), so no need to continue
-                    } else {
-                        // No we'll see if we've found same solution, but in the form of a rotation
-                        let fullSolutionMatrix = expandPlaceSequenceToFullArray( from: placesAddedInOrderNew )
-                        let allPossibleRotations = generateAllRotationsTranslationsAndMirrorTransforms(from: fullSolutionMatrix )
-                        for rotatedMatrix in allPossibleRotations {
-                            let decimalId = encodeMatrixAsDecimal( from: rotatedMatrix )
-                            // Simply return from this function call if this solution (rotated) was already found
-                            if await solutions.hasId( of: decimalId ) { return }
-                        }
-                    }
-                    // So, the is a unique, new solution.  So we'll add it to our collection in "solutions"
-                    let solution = Solution( sequenceOfPlaces: placesAddedInOrderNew, idDecimalString: decimalId )
-                    await solutions.add( newSolution: solution )
-                    let count = await solutions.count()
-                    print("id: \(decimalId), # of solutions: \(count)")
-                    printColorBoardFromPlaces(places: placesAddedInOrderNew)
-                    return
-                }
-                
-                await recursePlaySequential(bitStringAccumulation: bitStringNew,
-                                      remainingPieces: remainingPiecesNew,
-                                      placesAddedInOrder: placesAddedInOrderNew,
-                                      solutions: &solutions)
-            }
+//    print()
+    
+    // Generate a correlation between each block position within the matrix to the
+    //   actual block sequence described in the "blockLocattions" object.
+    // This will be vitalvmuch later when calculating distances for hashes,
+    //   to uniquely identify solutions
+    // This is a temporary state, and at the end of initializeDataStructures() we'll
+    //   put the values of originalMatrix (in pieces) and matrix (in places) back
+    //   to their original (ordinality0 values. Specifically, during this
+    //   initializeDataStructures() function, the purpose of the temp status is to
+    //   hold onto the values of blockLocations during all the rotoations/translations
+    for p in pieces {
+        for (index, coordinates) in p.blockLocations.enumerated() {
+            let i = coordinates[0]
+            let j = coordinates[1]
+            let k = coordinates[2]
+            // NOTE the "+1". We couldnt have zero indexing, because within originalMatrix
+            // a "0" represents an empty spot.  So a hack is to add 1.
+            p.originalMatrix[i][j][k] = index + 1
         }
     }
-    return
-}
-
-
-func initializeDataStructures(_ pieces: inout [Piece] ) {
+        
+    // Generate all possible new places via rotation of basic pieces
     for piece in pieces {
-        // the purpose of the dict structure is to assure uniqueness of each Place (due to its unique UInt code)
-        // var dictFromUIntToPlace = [ UInt : Place ]()
         var uniqueIDBitStrings = Set<UInt>()
         var places = [Place]()
-        let rotatedMatrices = generateAllRotationsTranslationsAndMirrorTransforms( from: piece.originalMatrix )
+        // on 24-01-06, i'm removing all mirror transforms.
+        // let rotatedMatrices = generateAllRotationsTranslationsAndMirrorTransforms( from: piece.originalMatrix )
+        let rotatedMatrices = generateAllRotations( from: piece.originalMatrix )
         
         for m in rotatedMatrices {
             let bits: UInt = compressToIDBitString(from: m)
@@ -731,8 +990,11 @@ func initializeDataStructures(_ pieces: inout [Piece] ) {
             }
         }
         
+        // Generate all possible new places via translation of known places
         piece.rotCount = places.count
+        var placesTemp = [Place]()
         for place in places {
+            
             let array = place.matrix
             for i in -2...2 {
                 for j in -2...2 {
@@ -742,7 +1004,29 @@ func initializeDataStructures(_ pieces: inout [Piece] ) {
                             if !uniqueIDBitStrings.contains( bits ) {
                                 uniqueIDBitStrings.insert( bits )
                                 let place = Place( piece: piece, idBitString: bits, matrix: translated )
-                                places.append( place )
+                                placesTemp.append( place )  // Cannot modify places while iterating through places
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        places.append(contentsOf: placesTemp)
+        
+        // Here, we populate the blockLocations collection, by scanning
+        //   through the matrix in each place to find each poistion of each
+        //   of the 4 (or 3) blocks that make up the piece/place.
+        let numberOfBlocks = piece.name == "p1V" ? 3 : 4
+        for place in places {
+            let array = place.matrix
+            for indexIntoBlocksWithinPlace in 0...numberOfBlocks-1 {
+                for i in 0...2 {
+                    for j in 0...2 {
+                        for k in 0...2 {
+                            // NOTE the "+1". We couldnt have zero indexing, because within matrix
+                            // "0" represents an empty spot.  So a hack is to add 1.
+                            if array[i][j][k] == indexIntoBlocksWithinPlace + 1  {
+                                place.blockLocations.append( [ i, j, k] )
                             }
                         }
                     }
@@ -752,9 +1036,11 @@ func initializeDataStructures(_ pieces: inout [Piece] ) {
         
         piece.rotAndTransCount = places.count
         // NOTE:  Why are we waiting to score the places until after all places are generated?
-        //   It's tricky.  In the past, we assured uniqueness by placing the places into a dict (key=UInt, value=place), and
-        //   then converting that dict to array after all places generated.  BUT, because the hash() function does not generate
-        //   reproducable results (across runs of the program), the ordering of that resulting array was not predictable, and thus
+        //   It's tricky.  In the past, we assured uniqueness by placing the places into 
+        //   a dict (key=UInt, value=place), and then converting that dict to array
+        //   after all places generated.  BUT, because the hash() function does not
+        //   generate reproducable results (across runs of the program), the ordering
+        //   of that resulting array was not predictable, and thus
         //   in turn the scores were not prodictable.  Thus, the current approach.
         for place in places {
             place.score = scoreOnJAxis( from: place.matrix )
@@ -763,267 +1049,171 @@ func initializeDataStructures(_ pieces: inout [Piece] ) {
         piece.places = places
         
     } // pieces
-}
-
-// debug
-func forDebugShowDataStructureBasics( pieces: [Piece] ) {
-    // var place: Place
-    let max = 30
-    for piece in pieces {
-        var count = 0
-        let places = piece.places
-        for place in places {
-            var placesTemp = [Place]() // strange perhaps, as there is only one place, but it's because encodePlaceSequenceAsDecimal() needs an array
-            placesTemp.append( place )
-            var idx: Decimal
-            idx = encodePlaceSequenceAsDecimal( from: placesTemp, showErr: false )
-            print("\(String(piece.description)), index: \(count), UInt: \(String(place.IDBitString, radix: 2))")
-            print("idDecimal: \(idx)")
-            printColorBoardFromPlaces( places: placesTemp )
-            count += 1
-            if count >= max { break }
+    
+    // These "originalMatrix" values (in pieces) and "matrix" values (in places)
+    //   were put into a temporarty state at the start of
+    //   initializeDataStructures().  Here, we put them back to their proper state.
+    for p in pieces {
+        // for (index, coordinates) in p.blockLocations.enumerated() {
+        for coordinates in p.blockLocations {
+            let i = coordinates[0], j = coordinates[1], k = coordinates[2]
+            p.originalMatrix[i][j][k] = p.ordinality
+        }
+        
+        for place in p.places {
+            // for (index, coordinates) in place.blockLocations.enumerated() {
+            for coordinates in place.blockLocations {
+                let i = coordinates[0], j = coordinates[1], k = coordinates[2]
+                place.matrix[i][j][k] = p.ordinality
+            }
         }
     }
-}
+    
+    
+    // For quick testing, optionally restrict each piece to a hand-picked subset of
+    // places -- this shrinks the search by orders of magnitude but finds only a few
+    // solutions.  Controlled by the useConstrainedTestPlaces toggle (off by default).
+    if useConstrainedTestPlaces {
+        func getPieceFromOrdinality( ordinality n: Int ) -> Piece {
+            for p in pieces where n == p.ordinality { return p }
+            print("HUGE problem in getPieceFromOrdinality()")
+            return pieces[0]  // error condition
+        }
 
+        // key is the N in pNX; the referenced indices are into that piece's full places list.
+        let constrainedPlaces: [Int : [Int] ] = [
+            3: [  0,   7],  // p3T🟡
+            1: [111, 123],  // p1V🔴
+            2: [111, 106],  // p2L🔶
+            4: [  8,  10],  // p4Z🟩
+            5: [ 48,  50],  // p5A🔵
+            6: [  4,   6],  // p6B💜
+            7: [ 51,  49]   // p7P♠️
+        ]
 
+        var modifiedPieces: [Piece] = [Piece]()
+        for (ord, placeIndecies) in constrainedPlaces {
+            let p = getPieceFromOrdinality(ordinality: ord)
+            let fullListOfPlaces = p.places
+            p.places = placeIndecies.map { fullListOfPlaces[$0] }
+            modifiedPieces.append(p)
+        }
+        pieces = modifiedPieces
+    }
 
-func runParallelTasks( allPieces pieces: inout [Piece] ) async -> Solutions {
-    
-    // actor, for shared state among many tasks,
-    //   Includes an array of individual Solution objects, each of which inlcudes an array of seven "places"
-    //   where pieces each specify a place
-    var solutions = Solutions()
-    
-    await withTaskGroup(of: Void.self) { taskGroup in
-        //        // Start each of the tasks concurrently
-        //        for _ in 1...taskCount {
-        //            taskGroup.addTask {
-        //                let rand = Int.random( in: 0...4 )
-        //                if rand == 4 {
-        //                    return burnTime( seconds: 40 )
-        //                } else {
-        //                    return burnTime( seconds: rand )
-        //                }
-        //            }
-        //        }
-        //        // Await and process the results of each task
-        //        for await result in taskGroup {
-        //            let temp = result
-        //            await act.addToResult( value: temp )
-        //            print("Task result: \(temp)")
-        //        }
-        //    }
-
-
-    var bitString: UInt = 0     // this is the game board(cube) in UInt format, to track occupied spots
-    var placesAddedInOrder = [Place]()
-
-    // ONLY for debug - we'll pre-polulate the first two piece/places.
-    // Once we prove that this is working (first without parallelism, then next with parallelism), then
-    //  we will finally remove these first two pieces and run parallel starting with each place for the
-    //  very first piece.
-    var place: Place
-    var piece: Piece
-    var id: Decimal
-    var indexIntoPlaces: Int
-    
-    // play the first piece, p3T🟡
-    piece = pieces[2] // T
-    indexIntoPlaces = 0
-    place = piece.places[indexIntoPlaces]
-    placesAddedInOrder.append( place )
-    bitString = bitString | place.IDBitString
-    print(String(bitString, radix: 2))
-    id = encodePlaceSequenceAsDecimal( from: placesAddedInOrder, showErr: false )
-    print("\(String(piece.description)), index: \(indexIntoPlaces), UInt: \(place.IDBitString)")
-    print("idDecimal: \(id)")
-    printColorBoardFromPlaces( places: placesAddedInOrder )
-
-    // play the second piece, p7P♠️
-    piece = pieces[6] // P
-    indexIntoPlaces = 2
-    place = piece.places[indexIntoPlaces]
-    placesAddedInOrder.append( place )
-    bitString = bitString | place.IDBitString
-    print(String(bitString, radix: 2))
-    id = encodePlaceSequenceAsDecimal( from: placesAddedInOrder, showErr: false )
-    print("\(String(piece.description)), index: \(indexIntoPlaces), UInt: \(place.IDBitString)")
-    print("idDecimal: \(id)")
-    printColorBoardFromPlaces( places: placesAddedInOrder )
-    
-    // play the third piece, p2L🔶,  BUT, each place for this piece will run as seperate thread
-    piece = pieces[1] // P
-    
-    pieces.remove(at: 2) // p3T
-    pieces.remove(at: 5) // p7P
-    pieces.remove(at: 1) // p2L
-    
-    
-    
-
-        
-        
-        for index in 0...piece.places.count-1 {
-            place = piece.places[index]
-            var newPlacesAddedInOrder = placesAddedInOrder // copy the struct, to pass new copy to recursive function below
-            newPlacesAddedInOrder.append( place )
-            var newBitString = bitString
-            
-            if newBitString & place.IDBitString == 0 {  // the new place does not overlap any previous placements
-                
-                
-                newBitString = newBitString | place.IDBitString
-                print("current bitstring state: " + String(bitString, radix: 2))
-                id = encodePlaceSequenceAsDecimal( from: newPlacesAddedInOrder, showErr: false )
-                print("\(String(piece.description)), index: \(index), UInt: \(place.IDBitString)")
-                print("idDecimal: \(id)")
-                printColorBoardFromPlaces( places: newPlacesAddedInOrder )
-                
-                print("begin recursePlaySequential(), for index: \(index)")
-                
-                taskGroup.addTask {
-                    
-                    await recursePlaySequential( bitStringAccumulation: newBitString,
-                                                 remainingPieces: pieces,
-                                                 placesAddedInOrder: newPlacesAddedInOrder,
-                                                 Solutions: &solutions )
-                }
-            }
-            
-        } // for index...
-        
-    
-    
-    }  // await withTaskGroup
-    
-    print("The End - of runParallelTasks()")
-    return solutions
-}
-
-
-// last working state of this function!!  23-06-22
-//
-//func runParallelTasks( allPieces pieces: inout [Piece] ) async -> Solutions {   // async {
-//
-//    // array of individual solutions, each of which is an array of seven "places" where pieces place
-//    var solutions = Solutions()
-//    var bitString: UInt = 0     // this is the game board(cube) in UInt format, to track occupied spots
-//    var placesAddedInOrder = [Place]()
-//
-//    // ONLY for debug - we'll pre-polulate the first two piece/places.
-//    // Once we prove that this is working (first without parallelism, then next with parallelism), then
-//    //  we will finally remove these first two pieces and run parallel starting with each place for the
-//    //  very first piece.
-//    var place: Place
+    // Let's look at a few examples of blockLocations to be sure they seem to
+    // have  been initialized properly
 //    var piece: Piece
-//    var id: Decimal
-//    var indexIntoPlaces: Int
-//
-//    // play the first piece, p3T🟡
-//    piece = pieces[2] // T
-//    indexIntoPlaces = 0
-//    place = piece.places[indexIntoPlaces]
-//    placesAddedInOrder.append( place )
-//    bitString = bitString | place.IDBitString
-//    print(String(bitString, radix: 2))
-//    id = encodePlaceSequenceAsDecimal( from: placesAddedInOrder, showErr: false )
-//    print("\(String(piece.description)), index: \(indexIntoPlaces), UInt: \(place.IDBitString)")
-//    print("idDecimal: \(id)")
-//    printColorBoardFromPlaces( places: placesAddedInOrder )
-//
-//    // play the second piece, p7P♠️
-//    piece = pieces[6] // P
-//    indexIntoPlaces = 2
-//    place = piece.places[indexIntoPlaces]
-//    placesAddedInOrder.append( place )
-//    bitString = bitString | place.IDBitString
-//    print(String(bitString, radix: 2))
-//    id = encodePlaceSequenceAsDecimal( from: placesAddedInOrder, showErr: false )
-//    print("\(String(piece.description)), index: \(indexIntoPlaces), UInt: \(place.IDBitString)")
-//    print("idDecimal: \(id)")
-//    printColorBoardFromPlaces( places: placesAddedInOrder )
-//
-//    // play the third piece, p2L🔶,  BUT, each place for this piece will run as seperate thread
-//    piece = pieces[1] // P
-//
-//    pieces.remove(at: 2) // p3T
-//    pieces.remove(at: 5) // p7P
-//    pieces.remove(at: 1) // p2L
-//
-//    for index in 0...piece.places.count-1 {
-//        place = piece.places[index]
-//        var newPlacesAddedInOrder = placesAddedInOrder // copy the struct, to pass new copy to recursive function below
-//        newPlacesAddedInOrder.append( place )
-//        var newBitString = bitString
-//
-//        if newBitString & place.IDBitString == 0 {  // the new place does not overlap any previous placements
-//
-//
-//            newBitString = newBitString | place.IDBitString
-//            print("current bitstring state: " + String(bitString, radix: 2))
-//            id = encodePlaceSequenceAsDecimal( from: newPlacesAddedInOrder, showErr: false )
-//            print("\(String(piece.description)), index: \(index), UInt: \(place.IDBitString)")
-//            print("idDecimal: \(id)")
-//            printColorBoardFromPlaces( places: newPlacesAddedInOrder )
-//
-//            print("begin recursePlaySequential(), for index: \(index)")
-//
-//
-//            await recursePlaySequential( bitStringAccumulation: newBitString,
-//                                         remainingPieces: pieces,
-//                                         placesAddedInOrder: newPlacesAddedInOrder,
-//                                         solutions: &solutions )
-//        }
-//
+//    var place: Place
+//    var bl: [[Int]]
+//    var m: [[[Int]]]
+//    
+//    for i in 0...6 {
+//        piece = pieces[i]
+//        place = piece.places[i+50]
+//        bl = place.blockLocations
+//        m = convertBlockLocationsToMatrix(placeInFormOfBlockLocations: bl, ordinality: piece.ordinality)
+//        print("for piece: \(piece.name)...")
+//        print(getStringColorBoardFromMatrix(matrix: piece.originalMatrix))
+//        print("the resulting place#: \(i+50), as formed by blockLocations...")
+//        print(getStringColorBoardFromMatrix(matrix: m))
+//        print("the resulting place#: \(i+50), as specified by 'matrix'...")
+//        print(getStringColorBoardFromMatrix(matrix: place.matrix))
 //    }
-//
-//    print("The End - of runParallelTasks()")
-//    return solutions
-//}
+    
+    return pieces
+}
 
+// todo, need to implement state caching to prevent repeated examination of multiple equivalent game states.
+func runRecursivePlay( gameState: GameState ) {
+    // debug
+    countRecursion += 1
+    if (countRecursion % 200_000 == 0) || (countRecursion == 1) {
+        let formattedString = countRecursion.formatted(.number)
+        let s = formattedString + ", " + getTimeAsString()
+        print("recursion level: \(s)")
+    }
+    
+    // A completed board (level 7): compute its canonical key and, if we have not seen
+    // that key before, record it as a new essentially-distinct solution.
+    if gameState.getLevel() == 7 {
+        let ( seenBefore, key ) = gameState.hasCUrrentStateOccuredBefore()
+        if !seenBefore {
+            if gameState.captureThisSolution(theHash: key) {
+                var s = "\n+++++++++++++++++++++++++++++++++++++++++++++++\n"
+                s += "New Solution Found, #\(gameState.countOfSolutions()) !!!"
+                s += gameState.getStringColorBoard() + "\n"
+                s += "Canonical key: \(key)"
+                print(s)
+                writeLog(text: s + "\n")
+            }
+        }
+        return
+    }
+
+    // for piece in gameState.getRemainingPieces() {
+    let pieces = gameState.getRemainingPieces()
+    if pieces.count > 0 {
+        let piece = pieces.first!
+        let placeCount = piece.places.count
+        for placeIndex in 0 ... placeCount-1 {
+            if gameState.isMoveValid( thePiece: piece, thePlaceIndex: placeIndex ) {
+                let nextPlace = piece.places[ placeIndex ]
+                runRecursivePlay( gameState: GameState(prevGameState: gameState, nextPlace: nextPlace) )
+            }
+        } // for placeIndex...
+    }
+    // }   // for piece in remainingPiecesLocalCopy
+    // if we reach this point, then we've exhaused all pieces/plays at the current level
+}
 
 // **********************************************************************
 // Real work here
 // **********************************************************************
 
-var pieces = getPieces()
-initializeDataStructures( &pieces )
+writeLog(text: "Let's Get Started !!")
 
-// debug
+let gameState = GameState()
+
+var pieces = gameState.getOriginalPieces()
 for p in pieces {
     let name = p.name + p.emoji
     let count = p.rotAndTransCount
-    print("\(name), total de-duped places: \(count)")
+    var s = "\n"
+    s += "\(name), total de-duped places: \(count)\n"
+    let id = encodeMatrixAsDecimal(from: p.originalMatrix)
+    s += "DecimalID: " + NSDecimalNumber(decimal: id).description
+    s += "The original Piece:"
+    s += getStringColorBoardFromMatrix(matrix: p.originalMatrix)
+    s += "\n"
+    s += "For this Piece, first Place (=place[0]):"
+    s += getStringColorBoardFromMatrix(matrix: p.places[0].matrix)
+    s += "\n"
+    let bl = p.blockLocations
+    s += String(bl.description) + "\n"
+    s += getStringBlockLocationsBoardFromPlace(theplace: p.places[0])
+    print(s)
+    writeLog(text: s)
 }
 
-Task {
-    let solutions = await runParallelTasks(allPieces: &pieces)
-    
-    var count = 1
-    let sols = await solutions.getAllSolutions()
-    for s in sols {
-        let decimalId =         s.idDecimalString
-        let sequenceOfPlaces  = s.sequenceOfPlaces
-        print("FOUND solution # \(count)******")
-        print("id: \(decimalId)")
-        printColorBoardFromPlaces( places: sequenceOfPlaces )
-        count += 1
-    }
-}
+// These two lines will generate a full list, with visuals, of all possible Places
+let allPlacesString = getStringListOfAllPossiblePlaces(gameState)
+writeLog(text: allPlacesString)
 
-print("Task {} began")
-print("Now, sleep... until 'The End'")
-// 5 sec increments.
-for n in 1...10000 {
-    Thread.sleep( forTimeInterval: 5 )
-    let minutes: Double = (Double(n) * 5.0)/60.0
-    print("minutes: \(minutes)")
-}
+// runParallelTasks( allPieces: &pieces, solutionsActor: &solutions )
 
+
+
+// debug
+//let p = gameState.getPieceFromEmoji(emogi: "🔶")
+//var s = p.blockLocations.description + "\n"
+//let m = convertBlockLocationsToMatrix(placeInFormOfBlockLocations: p.blockLocations, ordinality: p.ordinality)
+//s += getStringColorBoardFromMatrix(matrix: m)
+//print(s)
+
+runRecursivePlay(gameState: gameState )
 
 print("The End")
-
 
 
 
@@ -1033,242 +1223,3 @@ print("The End")
 
 
 
-////print()
-////print("For piece #3 and all its places:")
-////let piece = pieces[2]
-////
-////let places = piece.places
-////var index: Int = 0
-////for p in places {
-////    let m = p.matrix
-////    let s = arrayToString( from: m )
-////    print("index: \(index), \n\(s)")
-////    index += 1
-////}
-////print()
-//
-////print()
-////let piece = pieces[6]
-////let name = piece.name + piece.emoji
-////let c = piece.rotAndTransCount
-////print("\(name), total de-duped places: \(c)")
-////let matrices = generateAllMirrorTransforms( from: piece.originalMatrix )
-////for m in matrices {
-////    let s = arrayToString( from: m )
-////    print(s)
-////}
-//
-////print()
-////for p in pieces {
-////    let name = p.name + p.emoji
-////    let count = p.rotAndTransCount
-////    print("************************************************")
-////    print("\(name), total de-duped places: \(count)")
-////    for place in p.places {
-////        let s = arrayToString( from: place.matrix )
-////        print(s)
-////    }
-////}
-//
-//
-//// array of individual solutions, each of which is an array of seven "places" where pieces place
-//var solutions = [Decimal : Solution]()
-//var bitString: UInt = 0     // this is the game board(cube) in UInt format, to track occupied spots
-//var placesAddedInOrder = [Place]()
-//
-//// debug - reorder pieces in hopes of faster finding of solutions
-////var ps = [Piece]()
-////ps.append( pieces[2] )
-////ps.append( pieces[3] )
-////ps.append( pieces[4] )
-////ps.append( pieces[5] )
-////ps.append( pieces[6] )
-////ps.append( pieces[1] )
-////ps.append( pieces[0] )
-////pieces = ps
-//
-//
-//// debug
-//var place: Place
-//let p1st = pieces[2] // T
-//let p2nd = pieces[6] // P
-//
-//// debug
-//// forDebugShowDataStructureBasics( pieces: [p1VPiece, p3TPiece] )
-//
-//// debug - we'll pre-polulate the first two pieces/places
-//var idx: Decimal
-//var index: Int
-////****************** 1111111 ************************
-//index = 0
-//place = p1st.places[index]
-//placesAddedInOrder.append( place )
-//bitString = bitString | place.IDBitString
-//print(String(bitString, radix: 2))
-//
-//idx = encodePlaceSequenceAsDecimal( from: placesAddedInOrder, showErr: false )
-//print("\(String(p2nd.description)), index: \(index), UInt: \(place.IDBitString)")
-//print("idDecimal: \(idx)")
-//printColorBoardFromPlaces( places: placesAddedInOrder )
-//
-////******************* 222222 ***********************
-//index = 2
-//place = p2nd.places[index]
-//placesAddedInOrder.append( place )
-//bitString = bitString | place.IDBitString
-//print(String(bitString, radix: 2))
-//
-//idx = encodePlaceSequenceAsDecimal( from: placesAddedInOrder, showErr: false )
-//print("\(String(p2nd.description)), index: \(index), UInt: \(place.IDBitString)")
-//print("idDecimal: \(idx)")
-//printColorBoardFromPlaces( places: placesAddedInOrder )
-//
-////******************* done ***********************
-//
-//pieces.remove(at: 2)
-//pieces.remove(at: 5)
-//print("pieces remaining, before calling recursive func")
-//for p in pieces { print( p.description ) }
-//
-//print("begin recursePlaySequential()")
-//recursePlaySequential( bitStringAccumulation: bitString,
-//                       remainingPieces: pieces,
-//                       placesAddedInOrder: placesAddedInOrder,
-//                       solutions: &solutions )
-//
-//var count = 1
-//for (decimalId, solution) in solutions {
-//    print("FOUND solution # \(count)******")
-//    let placesSequence = solution.sequenceOfPlaces
-//    print("id: \(decimalId)")
-//    printColorBoardFromPlaces( places: placesSequence )
-//}
-
-
-
-//var tento27th = Decimal(1);  // for i in 1...27 { tento27th *= Decimal(10) }
-//// debug - un-comment second section of the line above, when done
-//for i in 1...27 {
-//    tento27th *= Decimal(10)
-//    // print(tento27th)
-//}
-
-
-// fileprivate func printForDebug(_ piece: Piece, _ placesAddedInOrderNew: [UInt], _ remainingPiecesLocal: [Piece], _ piecesAddedInOrderNew: [Piece]) {
-//    print("##########################################")
-//    print("State of the board")
-//    print("Latest piece played: \(piece.name), play #\(placesAddedInOrderNew.count)")
-//
-//    print("Remaining pieces, yet to be played:")
-//    for p in remainingPiecesLocal { print(p.name) }
-//
-//    print("Played pieces:")
-//    for p in piecesAddedInOrderNew { print(p.name) }
-//}
-
-
-// **********************************************************************
-// Rotation and translation functions - These originated from ChatGPT 3.5
-// **********************************************************************
-//
-// generate a collection of all possible rotation of the input matrix
-// func rotateMatrix90Degrees(matrix: [[[Int]]]) -> [[[[Int]]]] {
-//    var rotatedMatrices = [[[[Int]]]]() //  think of this as an array of 3x3x3 matricies
-//
-//    // Rotate around each axis (X, Y, Z)
-//    for xRotation in 0...3 {
-//        for yRotation in 0...3 {
-//            for zRotation in 0...3 {
-//                var rotatedMatrix = matrix
-//
-//                // Apply X-axis rotation
-//                for _ in 0..<xRotation {
-//                    rotatedMatrix = rotateXAxis(matrix: rotatedMatrix)
-//                }
-//
-//                // Apply Y-axis rotation
-//                for _ in 0..<yRotation {
-//                    rotatedMatrix = rotateYAxis(matrix: rotatedMatrix)
-//                }
-//
-//                // Apply Z-axis rotation
-//                for _ in 0..<zRotation {
-//                    rotatedMatrix = rotateZAxis(matrix: rotatedMatrix)
-//                }
-//
-//                rotatedMatrices.append(rotatedMatrix)
-//
-//                // 23-06-13, because I know that I am missing some (?) specific rotation combinations
-//                //   I'm trying this intuitive but un-proven variation.  All the following lines within this level
-//                //   of indentation are added by bruce
-//
-//                // Apply X-axis rotation
-//                for _ in 0..<yRotation {
-//                    rotatedMatrix = rotateXAxis(matrix: rotatedMatrix)
-//                }
-//
-//                // Apply Y-axis rotation
-//                for _ in 0..<zRotation {
-//                    rotatedMatrix = rotateYAxis(matrix: rotatedMatrix)
-//                }
-//
-//                // Apply Z-axis rotation
-//                for _ in 0..<xRotation {
-//                    rotatedMatrix = rotateZAxis(matrix: rotatedMatrix)
-//                }
-//
-//                rotatedMatrices.append(rotatedMatrix)
-//
-//                // Apply X-axis rotation
-//                for _ in 0..<zRotation {
-//                    rotatedMatrix = rotateXAxis(matrix: rotatedMatrix)
-//                }
-//
-//                // Apply Y-axis rotation
-//                for _ in 0..<xRotation {
-//                    rotatedMatrix = rotateYAxis(matrix: rotatedMatrix)
-//                }
-//
-//                // Apply Z-axis rotation
-//                for _ in 0..<yRotation {
-//                    rotatedMatrix = rotateZAxis(matrix: rotatedMatrix)
-//                }
-//
-//                rotatedMatrices.append(rotatedMatrix)
-//            }
-//        }
-//    }
-//
-//    return rotatedMatrices
-//}
-//
-//func rotateXAxis(matrix: [[[Int]]]) -> [[[Int]]] {
-//    let rotatedMatrix = matrix.map { rotateLayer90Degrees(layer: $0) }
-//    return rotatedMatrix
-//}
-//
-//func rotateYAxis(matrix: [[[Int]]]) -> [[[Int]]] {
-//    let rotatedMatrix = matrix[0].indices.map { columnIndex in
-//        Array( matrix.indices.map { layerIndex in
-//            matrix[layerIndex][columnIndex]
-//        }.reversed() )
-//    }
-//    return rotatedMatrix
-//}
-//
-//func rotateZAxis(matrix: [[[Int]]]) -> [[[Int]]] {
-//    let rotatedMatrix = Array(matrix.reversed())
-//    return rotatedMatrix
-//}
-//
-//func rotateLayer90Degrees(layer: [[Int]]) -> [[Int]] {
-//    let n = layer.count
-//    var rotatedLayer: [[Int]] = Array(repeating: Array(repeating: 0, count: n), count: n)
-//
-//    for i in 0..<n {
-//        for j in 0..<n {
-//            rotatedLayer[i][j] = layer[n - 1 - j][i]
-//        }
-//    }
-//    return rotatedLayer
-//}
