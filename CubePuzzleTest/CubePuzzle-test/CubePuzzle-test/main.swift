@@ -77,6 +77,15 @@ let useConstrainedTestPlaces = false
 // count is 240 essentially-distinct solutions (rotations AND reflections collapsed).
 // Set false to collapse rotations only, which should yield 480 — a useful cross-check.
 let collapseReflections = true
+
+// When true, restrict the FIRST piece played (p3T, always placed at level 0 because
+// the recursion plays pieces in fixed order) to one representative placement per
+// symmetry class.  Every essential solution is still found -- among a solution's
+// symmetric variants, at least one has p3T in a kept placement -- and the canonical
+// key still collapses duplicates.  But the search tree shrinks by roughly the size
+// of the symmetry group, eliminating the long tail of redundant exploration that
+// otherwise continues (finding nothing new) long after the last solution appears.
+let breakRootSymmetry = true
 // --------------------------------------------------------------------------
 
 // **********************************************************************
@@ -801,6 +810,29 @@ func canonicalKey(forMatrix matrix: [[[Int]]]) -> String {
     return best!
 }
 
+// Root symmetry-breaking: prune the first-played piece's place list down to one
+// representative per symmetry class.  Two placements are in the same class when
+// their single-piece boards share a canonical key -- i.e. one is a rotation (and,
+// when collapseReflections is true, a reflection) of the other.  IMPORTANT: the
+// grouping deliberately reuses canonicalKey() so the symmetry group used here always
+// matches the group used for solution de-duplication; if they ever diverged, some
+// essential solutions could be missed or double-counted.
+func applyRootSymmetryBreaking( to pieces: [Piece] ) {
+    guard breakRootSymmetry, let firstPiece = pieces.first else { return }
+    var seenKeys = Set<String>()
+    var representatives = [Place]()
+    for place in firstPiece.places {
+        let key = canonicalKey( forMatrix: place.matrix )
+        if !seenKeys.contains( key ) {
+            seenKeys.insert( key )
+            representatives.append( place )
+        }
+    }
+    print("Root symmetry-breaking: \(firstPiece.name)\(firstPiece.emoji) places reduced " +
+          "from \(firstPiece.places.count) to \(representatives.count)")
+    firstPiece.places = representatives
+}
+
 // Low score for left/bottom level, high score for right/top level
 // Since we build from bottom to top, we priortize positions with lower score.
 func scoreOnJAxis(from m: [[[Int]]]) -> Double {
@@ -1210,6 +1242,10 @@ writeLog(text: allPlacesString)
 //let m = convertBlockLocationsToMatrix(placeInFormOfBlockLocations: p.blockLocations, ordinality: p.ordinality)
 //s += getStringColorBoardFromMatrix(matrix: m)
 //print(s)
+
+// Piece is a class, so trimming pieces[0].places here is seen by the GameState
+// copies used throughout the recursion.
+applyRootSymmetryBreaking( to: pieces )
 
 runRecursivePlay(gameState: gameState )
 
