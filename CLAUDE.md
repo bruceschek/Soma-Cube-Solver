@@ -10,7 +10,7 @@ A solver for the **Soma cube** (Piet Hein's puzzle): 7 polycube pieces that asse
 
 The solver is two Swift files, `main.swift` + `gameState.swift`, both under `CubePuzzleTest/CubePuzzle-test/CubePuzzle-test/`.
 
-- **Run it:** `./run.sh` (repo root). Builds optimized into `./build/soma` (git-ignored) and runs. Full search is ~90s and ends with a clear `Total distinct solutions found: 240` tally.
+- **Run it:** `./run.sh` (repo root). Builds optimized into `./build/soma` (git-ignored) and runs. The full search takes a couple of seconds (plus compile time) and ends with a clear `Total distinct solutions found: 240` tally.
 - **Manual build:** `swiftc -O <dir>/main.swift <dir>/gameState.swift -o soma && ./soma`
 - **Xcode:** `xcodebuild -project CubePuzzleTest/CubePuzzle-test/CubePuzzle-test.xcodeproj -scheme CubePuzzle-test build CODE_SIGNING_ALLOWED=NO` (or open in Xcode and Run).
 
@@ -43,6 +43,7 @@ The whole difficulty is not counting the same solution 48× (24 rotations × 2 r
 ### Verification levers (toggles at the top of `main.swift`)
 
 - `collapseReflections = true` → **240** (standard count); `= false` → **480** (rotations only). 480 = 2×240 confirms every solution is chiral and that both the rotation and reflection logic are correct. Use this as the regression check after any change to the geometry/dedup code.
+- `breakRootSymmetry = true` (default) prunes the first-played piece's placements to one representative per symmetry class (p3T: 72 → 4), shrinking the search ~20× (~90s → ~2s) while still finding all solutions. **Invariant:** the grouping must use the same `canonicalKey` as solution dedup — if the two symmetry groups ever diverge, solutions can be missed. Both the 240 and 480 checks hold with it on.
 - `useConstrainedTestPlaces = false` (default) runs the full search. Set `true` to restrict each piece to a hard-coded handful of placements for a fast smoke test (finds only a couple of solutions).
 
 ## Repo conventions

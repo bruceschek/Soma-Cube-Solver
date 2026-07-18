@@ -6,7 +6,8 @@
 #
 # The optimized binary is written to ./build/soma (git-ignored) and then run.
 # The full search prints all 240 solutions and also logs them under
-# <source>/results/.  Takes roughly a minute and a half.
+# <source>/results/.  With root symmetry-breaking on (the default) the search
+# itself takes a couple of seconds; most of the wall time is compilation.
 
 set -euo pipefail
 
